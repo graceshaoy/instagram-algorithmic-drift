@@ -31,7 +31,9 @@ also removes the O(users × rows) boolean-mask scans), and have `get_dataset` it
   inference batch size; `torch.cat(...).cpu().numpy().tolist()` instead of per-element
   `float(x)` loops.
 - Keep the on-disk formats identical (`{group}_{date}.pkl` residual tuples of float lists,
-  `.pt` state_dicts) so downstream analysis notebooks keep working.
+  `.pt` state_dicts) so downstream analysis notebooks keep working. Missing cells load as
+  empty tuples with a logged warning instead of `[[0],[0],[0],[0]]` placeholders; analysis
+  code that assumes every (group, date) key exists will need a one-line guard (not audited).
 
 ## Non-goals
 
@@ -68,23 +70,23 @@ group/date loop; control/split1/split1a blocks move the same way.
 
 1. **`get_dataset` semantics:** one sliding window per (user, position) — i.e. the windows
    `__init__` already builds. The global-index behavior was a bug, not a design.
-2. **Split 2 dead line:** cell 34 sets `data_before_group` twice; the `date > date_policy1`
-   filter is overwritten and never applies. I preserve the *effective* behavior (no
-   date_policy1 lower bound) in the refactor. If the lower bound was the actual intent,
-   that is our partner's call.
+2. **Split 2 date filter (our partner's call, resolved):** the lower bound `date > date_policy1`
+   on split 2's `data_before_group` is included in the refactor — the notebook's
+   overwritten line was the intent, so split 2 results will differ from the old run beyond
+   the `get_dataset` fix.
 3. **Miss handling on load:** log a warning and store empty tuples instead of
    `[[0],[0],[0],[0]]` placeholders, so downstream code can detect missing splits.
    (Placeholder zeros would pollute any statistic.)
 4. **Seed:** keep `torch.manual_seed(42)` exactly where it is in `df_to_traintest`.
 
-## Open questions only our partner can answer
+## Partner answers (resolved 2026-12-12)
 
-1. **Regeneration scope:** rerun all four splits (control, split 1, split 1a, split 2)
-   or only the split(s) still feeding live results? This is GPU-hours.
-2. **Notebook vs module as source of truth:** should `get_residuals.ipynb` be rewritten to
-   import from `residuals.py` (recommended), or left as-is with the module as the new
-   canonical script going forward?
-3. The split 2 date-filter question (call 2 above).
+1. **Regeneration:** all four splits will be rerun, but not in this session. This
+   plan produces code ready to run; execution is the partner's future job.
+2. **Source of truth:** `get_residuals.ipynb` stays untouched; `runner.ipynb` is
+   the driver — it already loads data via `data_io.load_df_bypost()` and will import
+   `residuals.py` and call its per-split functions.
+3. **Split 2 filter:** include the `date > date_policy1` lower bound.
 
 ## Where things stand
 
