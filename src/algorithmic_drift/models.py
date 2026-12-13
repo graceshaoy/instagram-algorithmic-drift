@@ -1,6 +1,7 @@
 import numpy as np
 import torch
 import torch.nn as nn
+from tqdm.auto import tqdm
 
 from variables import REACHBACK
 
@@ -36,17 +37,16 @@ def df_to_traintest(df, PrepData):
 
   return train_loader, val_loader
 
-def data_loader(df,PrepData, reachback_length=REACHBACK):
+def data_loader(df,PrepData, reachback_length=REACHBACK, batch_size=64, num_workers=12):
   dataprepper = PrepData(df, reachback_length=reachback_length)
   dataset = [x for x in dataprepper.get_dataset()]
 
   X, y = torch.cat([x[0] for x in dataset], dim=0), torch.tensor([x[1] for x in dataset])
   X = X.reshape(len(dataset), dataprepper.reachback_length*X.shape[1])
 
-  dataset = torch.utils.data.TensorDataset(torch.tensor(X, dtype=torch.float32),
-                                            torch.tensor(y, dtype=torch.float32))
-  batch_size = 64
-  loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size,shuffle=True, num_workers=12)
+  dataset = torch.utils.data.TensorDataset(torch.as_tensor(X, dtype=torch.float32),
+                                            torch.as_tensor(y, dtype=torch.float32))
+  loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size,shuffle=True, num_workers=num_workers)
   return loader
 
 class TwoBranchPrepData():
