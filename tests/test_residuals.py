@@ -68,3 +68,59 @@ def test_get_residuals_matches_targets_with_zero_model():
     assert sorted(after_r) == sorted(loader_targets(loaders[2]))
     assert before_r == train_r + val_r
     assert all(isinstance(x, float) for x in train_r + val_r + before_r + after_r)
+
+
+import pickle
+
+from residuals import train_and_dump
+
+
+def test_train_and_dump_writes_files(tmp_path):
+    model_dir, residual_dir = str(tmp_path / "models"), str(tmp_path / "residuals")
+    before = make_df([("a", 20), ("b", 20)])
+    after = make_df([("a", 20), ("b", 20)])
+    out = train_and_dump(
+        group="cat", before="2024-01-05 00:00:00",
+        data_before_group=before, data_after_group=after,
+        model_dir=model_dir, residual_dir=residual_dir,
+        device="cpu", num_epochs=1, suffix="", min_rows=2, num_workers=0,
+    )
+    model, train_hist, val_hist = out
+    assert isinstance(model, torch.nn.Module)
+    assert len(train_hist) == len(val_hist) == 1
+    pkl_path = tmp_path / "residuals" / "cat_2024-01-05 00:00:00.pkl"
+    pt_path = tmp_path / "models" / "cat_2024-01-05 00:00:00.pt"
+    assert pkl_path.exists() and pt_path.exists()
+
+    train_r, val_r, before_r, after_r = pickle.loads(pkl_path.read_bytes())
+    assert all(isinstance(x, float) for lst in (train_r, val_r, before_r, after_r) for x in lst)
+    assert len(before_r) == len(train_r) + len(val_r) == expected_windows(before)
+    assert len(after_r) == expected_windows(after)
+
+
+def test_train_and_dump_skips_small_group(tmp_path, caplog):
+    before = make_df([("a", 30)])
+    after = make_df([("a", 30)])
+    out = train_and_dump(
+        group="cat", before="2024-01-05 00:00:00",
+        data_before_group=before, data_after_group=after,
+        model_dir=str(tmp_path), residual_dir=str(tmp_path),
+        device="cpu", num_epochs=1,
+    )
+    assert out is None
+    assert not list(tmp_path.iterdir())
+    assert any("cat" in r.message for r in caplog.records)
+
+
+def test_residual_pickle_is_plain_floats(tmp_path):
+    before = make_df([("a", 20), ("b", 20)])
+    after = make_df([("a", 20), ("b", 20)])
+    train_and_dump(
+        group="dog", before="2024-01-05 00:00:00",
+        data_before_group=before, data_after_group=after,
+        model_dir=str(tmp_path / "m"), residual_dir=str(tmp_path / "r"),
+        device="cpu", num_epochs=1, min_rows=2, num_workers=0,
+    )
+    data = pickle.loads((tmp_path / "r" / "dog_2024-01-05 00:00:00.pkl").read_bytes())
+    assert isinstance(data, tuple) and len(data) == 4
+    assert all(type(x) is float for lst in data for x in lst)

@@ -5,6 +5,7 @@ residual lists produced here use the fixed TwoBranchPrepData from models.py.
 """
 
 import logging
+import os
 import pickle
 
 import pandas as pd
@@ -44,6 +45,43 @@ def _forward_residuals(model, loader, device):
     if not parts:
         return []
     return torch.cat(parts).cpu().tolist()
+
+
+def train_and_dump(group: str, before: str, data_before_group: pd.DataFrame,
+                   data_after_group: pd.DataFrame, model_dir: str, residual_dir: str,
+                   device, num_epochs: int = 20, lr: float = 0.001, suffix: str = '',
+                   min_rows: int = 100, num_workers: int = 12):
+    """Train one (group, before-date) cell end-to-end and persist its artifacts.
+
+    Order matches the notebook: checkpoint saved *before* the residual pass.
+    Returns (model, train_loss_history, val_loss_history), or None (with a
+    warning) when either side has fewer than `min_rows` rows — under-sized
+    groups are skipped rather than producing fake zeros.
+    Pickles contain plain Python floats, so `pickle.load` works on CPU-only
+    machines without the old CPU_Unpickler workaround.
+    """
+    if len(data_before_group) < min_rows or len(data_after_group) < min_rows:
+        logging.warning(
+            f"skipping {group} at {before}: "
+            f"{len(data_before_group)} before-rows / {len(data_after_group)} after-rows "
+            f"(min {min_rows})"
+        )
+        return None
+
+    loaders = make_loaders(data_before_group, data_after_group, num_workers=num_workers)
+    os.makedirs(model_dir, exist_ok=True)
+    os.makedirs(residual_dir, exist_ok=True)
+    model = TwoBranchLikesPredictor(sbert_dim=384, reachback_length=REACHBACK).to(device)
+    model, train_hist, val_hist = train_model(model, loaders[0], loaders[1],
+                                              lr=lr, num_epochs=num_epochs)
+
+    torch.save(model.state_dict(), f'{model_dir}/{group}_{before}{suffix}.pt')
+
+    model.eval()
+    residuals = get_residuals(model, loaders, device)
+    with open(f'{residual_dir}/{group}_{before}{suffix}.pkl', 'wb') as f:
+        pickle.dump(residuals, f)
+    return model, train_hist, val_hist
 
 
 def get_residuals(model, loaders, device):
