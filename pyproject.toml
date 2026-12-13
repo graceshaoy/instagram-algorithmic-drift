@@ -1,0 +1,23 @@
+[project]
+name = "instagram-algorithmic-drift"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12, <3.14"
+dependencies = [
+"matplotlib",
+"seaborn",
+"pandas",
+"numpy",
+"tqdm",
+"scikit-learn",
+"sympy",
+"torch", 
+"torchvision", 
+"torchaudio"
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
