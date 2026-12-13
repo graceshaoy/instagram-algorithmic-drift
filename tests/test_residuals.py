@@ -76,13 +76,12 @@ from residuals import train_and_dump
 
 
 def test_train_and_dump_writes_files(tmp_path):
-    model_dir, residual_dir = str(tmp_path / "models"), str(tmp_path / "residuals")
     before = make_df([("a", 20), ("b", 20)])
     after = make_df([("a", 20), ("b", 20)])
     out = train_and_dump(
         group="cat", before="2024-01-05 00:00:00",
         data_before_group=before, data_after_group=after,
-        model_dir=model_dir, residual_dir=residual_dir,
+        DATA_DIR=tmp_path,
         device="cpu", num_epochs=1, suffix="", min_rows=2, num_workers=0,
     )
     model, train_hist, val_hist = out
@@ -104,7 +103,7 @@ def test_train_and_dump_skips_small_group(tmp_path, caplog):
     out = train_and_dump(
         group="cat", before="2024-01-05 00:00:00",
         data_before_group=before, data_after_group=after,
-        model_dir=str(tmp_path), residual_dir=str(tmp_path),
+        DATA_DIR=tmp_path,
         device="cpu", num_epochs=1,
     )
     assert out is None
@@ -118,10 +117,10 @@ def test_residual_pickle_is_plain_floats(tmp_path):
     train_and_dump(
         group="dog", before="2024-01-05 00:00:00",
         data_before_group=before, data_after_group=after,
-        model_dir=str(tmp_path / "m"), residual_dir=str(tmp_path / "r"),
+        DATA_DIR=tmp_path,
         device="cpu", num_epochs=1, min_rows=2, num_workers=0,
     )
-    data = pickle.loads((tmp_path / "r" / "dog_2024-01-05 00:00:00.pkl").read_bytes())
+    data = pickle.loads((tmp_path / "residuals" / "dog_2024-01-05 00:00:00.pkl").read_bytes())
     assert isinstance(data, tuple) and len(data) == 4
     assert all(type(x) is float for lst in data for x in lst)
 
@@ -147,17 +146,17 @@ def test_load_residuals_roundtrip(tmp_path):
     train_and_dump(
         group="cat", before="2024-01-05 00:00:00",
         data_before_group=before, data_after_group=after,
-        model_dir=str(tmp_path / "m"), residual_dir=str(tmp_path / "r"),
+        DATA_DIR=tmp_path,
         device="cpu", num_epochs=1, min_rows=2, num_workers=0,
     )
-    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], str(tmp_path / "r"))
+    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], tmp_path)
     got = out["cat"]["2024-01-05 00:00:00"]
-    expected = pickle.loads((tmp_path / "r" / "cat_2024-01-05 00:00:00.pkl").read_bytes())
+    expected = pickle.loads((tmp_path / "residuals" / "cat_2024-01-05 00:00:00.pkl").read_bytes())
     assert len(got) == 4 and all(a == b for a, b in zip(got, expected))
 
 
 def test_load_residuals_missing_warns_and_empty(tmp_path, caplog):
-    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], str(tmp_path / "nope"))
+    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], tmp_path / "nope")
     assert out["cat"]["2024-01-05 00:00:00"] == ()
     assert any("MISSING" in r.message and "cat" in r.message for r in caplog.records)
 
@@ -166,6 +165,6 @@ def test_load_residuals_corrupt_file(tmp_path, caplog):
     d = tmp_path / "r"
     d.mkdir()
     (d / "cat_2024-01-05 00:00:00.pkl").write_bytes(b"garbage-not-a-pickle")
-    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], str(d))
+    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], d)
     assert out["cat"]["2024-01-05 00:00:00"] == ()
     assert any("MISSING" in r.message for r in caplog.records)

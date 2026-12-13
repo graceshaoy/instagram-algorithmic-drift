@@ -7,6 +7,7 @@ residual lists produced here use the fixed TwoBranchPrepData from models.py.
 import logging
 import os
 import pickle
+from pathlib import Path
 
 import pandas as pd
 import torch
@@ -48,7 +49,7 @@ def _forward_residuals(model, loader, device):
 
 
 def train_and_dump(group: str, before: str, data_before_group: pd.DataFrame,
-                   data_after_group: pd.DataFrame, model_dir: str, residual_dir: str,
+                   data_after_group: pd.DataFrame, DATA_DIR: Path,
                    device, num_epochs: int = 20, lr: float = 0.001, suffix: str = '',
                    min_rows: int = 100, num_workers: int = 12):
     """Train one (group, before-date) cell end-to-end and persist its artifacts.
@@ -69,17 +70,17 @@ def train_and_dump(group: str, before: str, data_before_group: pd.DataFrame,
         return None
 
     loaders = make_loaders(data_before_group, data_after_group, num_workers=num_workers)
-    os.makedirs(model_dir, exist_ok=True)
-    os.makedirs(residual_dir, exist_ok=True)
+    os.makedirs(DATA_DIR / "models", exist_ok=True)
+    os.makedirs(DATA_DIR / "residuals", exist_ok=True)
     model = TwoBranchLikesPredictor(sbert_dim=384, reachback_length=REACHBACK).to(device)
     model, train_hist, val_hist = train_model(model, loaders[0], loaders[1],
                                               lr=lr, num_epochs=num_epochs)
 
-    torch.save(model.state_dict(), f'{model_dir}/{group}_{before}{suffix}.pt')
+    torch.save(model.state_dict(), DATA_DIR / "models" / f"{group}_{before}{suffix}.pt")
 
     model.eval()
     residuals = get_residuals(model, loaders, device)
-    with open(f'{residual_dir}/{group}_{before}{suffix}.pkl', 'wb') as f:
+    with open(DATA_DIR / "residuals" / f"{group}_{before}{suffix}.pkl", 'wb') as f:
         pickle.dump(residuals, f)
     return model, train_hist, val_hist
 
@@ -96,7 +97,7 @@ def split_dates(earliest_before: pd.Timestamp, policy_date: pd.Timestamp, freq: 
     ) + pd.Timedelta(days=1)
 
 
-def load_residuals(groups, befores, pkl_dir: str, suffix: str = '') -> dict:
+def load_residuals(groups, befores, DATA_DIR: Path, suffix: str = '') -> dict:
     """Load dumped residual pickles into {group: {before: (train, val, before, after)}}.
 
     A missing or corrupt pickle logs a MISSING warning and stores `()` —
@@ -107,7 +108,7 @@ def load_residuals(groups, befores, pkl_dir: str, suffix: str = '') -> dict:
     for group in groups:
         results[group] = {}
         for before in befores:
-            path = f'{pkl_dir}/{group}_{before}{suffix}.pkl'
+            path = DATA_DIR / "residuals" / f"{group}_{before}{suffix}.pkl"
             try:
                 with open(path, 'rb') as f:
                     results[group][before] = pickle.load(f)
