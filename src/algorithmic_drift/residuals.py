@@ -84,6 +84,39 @@ def train_and_dump(group: str, before: str, data_before_group: pd.DataFrame,
     return model, train_hist, val_hist
 
 
+def split_dates(earliest_before: pd.Timestamp, policy_date: pd.Timestamp, freq: str = '1ME') -> pd.DatetimeIndex:
+    """Reproduce the notebook's before_dates for one split (cells 19/33).
+
+    Slicing (split 1a's `[:4]`/`[1:]`) and freq='7D' stay in the caller.
+    """
+    return pd.date_range(
+        start=earliest_before - pd.Timedelta(days=1),
+        end=policy_date - pd.Timedelta(days=14),
+        freq=freq,
+    ) + pd.Timedelta(days=1)
+
+
+def load_residuals(groups, befores, pkl_dir: str, suffix: str = '') -> dict:
+    """Load dumped residual pickles into {group: {before: (train, val, before, after)}}.
+
+    A missing or corrupt pickle logs a MISSING warning and stores `()` —
+    never the old `[[0],[0],[0],[0]]` fake zeros. Plain pickle.load suffices
+    because dump stores Python floats (CPU-portable).
+    """
+    results = {}
+    for group in groups:
+        results[group] = {}
+        for before in befores:
+            path = f'{pkl_dir}/{group}_{before}{suffix}.pkl'
+            try:
+                with open(path, 'rb') as f:
+                    results[group][before] = pickle.load(f)
+            except Exception as e:
+                logging.warning(f"MISSING residuals {group} {before}: {e}")
+                results[group][before] = ()
+    return results
+
+
 def get_residuals(model, loaders, device):
     """Return (residuals_train, residuals_val, residuals_before, residuals_after).
 

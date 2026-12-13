@@ -124,3 +124,48 @@ def test_residual_pickle_is_plain_floats(tmp_path):
     data = pickle.loads((tmp_path / "r" / "dog_2024-01-05 00:00:00.pkl").read_bytes())
     assert isinstance(data, tuple) and len(data) == 4
     assert all(type(x) is float for lst in data for x in lst)
+
+
+from residuals import split_dates, load_residuals
+
+
+def test_split_dates_control_dates():
+    got = split_dates(pd.Timestamp('2023-10-01'), pd.Timestamp('2024-02-09'))
+    assert got[0] == pd.Timestamp('2023-10-01')
+    assert list(got) == [pd.Timestamp('2023-10-01'), pd.Timestamp('2023-11-01'),
+                         pd.Timestamp('2023-12-01'), pd.Timestamp('2024-01-01')]
+
+
+def test_split_dates_7d_split1a_style():
+    got = split_dates(pd.Timestamp('2023-10-01'), pd.Timestamp('2024-02-09'), freq='7D')[:4][1:]
+    assert got[0] == pd.Timestamp('2023-10-08')  # slicing stays in the caller
+
+
+def test_load_residuals_roundtrip(tmp_path):
+    before = make_df([("a", 20), ("b", 20)])
+    after = make_df([("a", 20), ("b", 20)])
+    train_and_dump(
+        group="cat", before="2024-01-05 00:00:00",
+        data_before_group=before, data_after_group=after,
+        model_dir=str(tmp_path / "m"), residual_dir=str(tmp_path / "r"),
+        device="cpu", num_epochs=1, min_rows=2, num_workers=0,
+    )
+    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], str(tmp_path / "r"))
+    got = out["cat"]["2024-01-05 00:00:00"]
+    expected = pickle.loads((tmp_path / "r" / "cat_2024-01-05 00:00:00.pkl").read_bytes())
+    assert len(got) == 4 and all(a == b for a, b in zip(got, expected))
+
+
+def test_load_residuals_missing_warns_and_empty(tmp_path, caplog):
+    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], str(tmp_path / "nope"))
+    assert out["cat"]["2024-01-05 00:00:00"] == ()
+    assert any("MISSING" in r.message and "cat" in r.message for r in caplog.records)
+
+
+def test_load_residuals_corrupt_file(tmp_path, caplog):
+    d = tmp_path / "r"
+    d.mkdir()
+    (d / "cat_2024-01-05 00:00:00.pkl").write_bytes(b"garbage-not-a-pickle")
+    out = load_residuals(["cat"], ["2024-01-05 00:00:00"], str(d))
+    assert out["cat"]["2024-01-05 00:00:00"] == ()
+    assert any("MISSING" in r.message for r in caplog.records)
