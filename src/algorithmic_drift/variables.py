@@ -1,4 +1,11 @@
+import pandas as pd
+
 REACHBACK = 14
+
+date_policy1 = pd.to_datetime('2024-02-09')
+earliest_before1 = pd.to_datetime('2023-10-01')
+date_policy2 = pd.to_datetime('2025-01-07')
+earliest_before2 = pd.to_datetime('2024-09-01')
 
 groups = {
     'cat': ['nala_cat','realgrumpycat','smoothiethecat','catconworldwide','maple.cat','catinberlin','catladybox','triumphant_teagan','aliencatmatilda','mollymollzthetabby','my_lulu_cat_','my_furry_babies','monicasisson','allcreaturestv','moana.and.snapple','thatcatconrad','catsvscancer','baili_the_cat','panther.cat','rajathebengal','butter_the_siberian','trippy.tails','bearbear.cat','mochicat168','bellina_kitty_cat','rainerogers','ambrosepets','realbadgalrhirhi','pawaiihub','denbo_nish','siberian.milo'],
