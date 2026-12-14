@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
+from torch import Tensor
 from tqdm.auto import tqdm
 
 from variables import REACHBACK
@@ -33,14 +34,14 @@ def df_to_traintest(df, PrepData=None):
   torch.manual_seed(42)
   n_train = int(0.8 * n)
   train_idx, val_idx = torch.utils.data.random_split(
-      range(n), [n_train, n - n_train])
+      range(n), [n_train, n - n_train]) # type: ignore
 
   batch_size = 64
   train_loader = torch.utils.data.DataLoader(
-      torch.utils.data.TensorDataset(X[train_idx], y[train_idx]),
+      torch.utils.data.TensorDataset(X[train_idx], y[train_idx]), # type: ignore
       batch_size=batch_size, shuffle=True, num_workers=0)
   val_loader = torch.utils.data.DataLoader(
-      torch.utils.data.TensorDataset(X[val_idx], y[val_idx]),
+      torch.utils.data.TensorDataset(X[val_idx], y[val_idx]), # type: ignore
       batch_size=batch_size, shuffle=True, num_workers=0)
 
   return train_loader, val_loader
@@ -143,7 +144,7 @@ class TwoBranchPrepData():
         for idx in range(len(self)):
             yield self[idx]
 
-    def usable_tensors(self):
+    def usable_tensors(self) -> tuple[Tensor, Tensor]:
         """(X, y) over every usable sample at once: X (N, R*F) with each
         sample's (R, F) window flattened row-major (what the model's
         forward expects), y (N,) float32. One strided gather into a
