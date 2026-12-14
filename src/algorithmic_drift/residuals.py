@@ -53,7 +53,7 @@ def _forward_residuals(model, loader, device):
     return torch.cat(parts).cpu().tolist()
 
 
-def count_usable_samples(df: pd.DataFrame, reachback_length: int = REACHBACK) -> int:
+def count_usable_samples(df: pd.DataFrame | TwoBranchPrepData, reachback_length: int = REACHBACK) -> int:
     """Number of (sequence, target) samples TwoBranchPrepData would train on.
 
     Counts exactly what get_dataset() yields — reachback windows whose
