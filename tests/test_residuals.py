@@ -55,6 +55,37 @@ def test_make_loaders_lengths():
     assert after_loader.batch_size == 512
 
 
+def test_make_loaders_prepared_sides_match_built():
+    """Hoisting: passing prebuilt TwoBranchPrepData instances must produce
+    identical loader datasets (same tensors, same train/val split) as
+    building them from the DataFrames."""
+    before = make_df([("a", 20), ("b", 20)])
+    after = make_df([("a", 20), ("b", 20)])
+    plain = make_loaders(before, after, num_workers=0)
+    pb = TwoBranchPrepData(before, reachback_length=R)
+    pa = TwoBranchPrepData(after, reachback_length=R)
+    hoisted = make_loaders(before, after, num_workers=0,
+                           prepared_before=pb, prepared_after=pa)
+    for (pl, hl) in zip(plain, hoisted):
+        assert torch.equal(pl.dataset.tensors[0], hl.dataset.tensors[0])
+        assert torch.equal(pl.dataset.tensors[1], hl.dataset.tensors[1])
+
+
+def test_train_and_dump_accepts_prepared_after(tmp_path):
+    """End-to-end: train_and_dump with a hoisted after-prep trains, writes
+    both artifacts, and returns loss histories."""
+    before = make_df([("a", 120), ("b", 120)])
+    after = make_df([("a", 120), ("b", 120)])
+    pa = TwoBranchPrepData(after, reachback_length=R)
+    model, tr, va = train_and_dump(
+        "hoisted", "2024-01-01", before, after, tmp_path, "cpu",
+        num_epochs=1, min_rows=10, num_workers=0, prepared_after=pa)
+    assert model is not None
+    assert len(tr) == 1 and len(va) == 1
+    assert (tmp_path / "models" / "hoisted_2024-01-01.pt").exists()
+    assert (tmp_path / "residuals" / "hoisted_2024-01-01.pkl").exists()
+
+
 def test_get_residuals_matches_targets_with_zero_model():
     before = make_df([("a", 30), ("b", 30)])
     after = make_df([("a", 20), ("b", 20)])
@@ -168,3 +199,72 @@ def test_load_residuals_corrupt_file(tmp_path, caplog):
     out = load_residuals(["cat"], ["2024-01-05 00:00:00"], d)
     assert out["cat"]["2024-01-05 00:00:00"] == ()
     assert any("MISSING" in r.message for r in caplog.records)
+
+
+from residuals import count_usable_samples
+
+
+def test_count_usable_samples_counts_windows():
+    df = make_df([("a", 20)])
+    assert count_usable_samples(df) == 20 - R  # one window per position
+
+
+def test_count_usable_samples_zero_when_histories_shorter_than_reachback():
+    # tradwife pathology: 42 raw rows, but no user reaches REACHBACK posts
+    df = make_df([("a", 14), ("b", 14), ("c", 14)])
+    assert len(df) == 42
+    assert count_usable_samples(df) == 0
+
+
+def test_count_usable_samples_zero_when_all_windows_nan():
+    # rows pass a raw-count guard but every window carries a NaN feature
+    df = make_df([("a", 25), ("b", 25)])
+    df["rolling_likes"] = np.nan
+    assert len(df) == 50
+    assert count_usable_samples(df) == 0
+    assert count_usable_samples(df) == expected_windows(df)
+
+
+def test_count_usable_samples_matches_get_dataset_with_partial_nan():
+    df = make_df([("a", 30), ("b", 20)])
+    df.loc[df["username"] == "b", "rolling_likes"] = np.nan
+    assert count_usable_samples(df) == expected_windows(df)
+
+
+def test_train_and_dump_skips_rows_but_no_usable_windows(tmp_path, caplog):
+    # regression for the torch.cat([]) crash: 50 raw rows (>= min_rows=30)
+    # but every window is NaN-poisoned -> zero usable samples on both sides
+    before = make_df([("a", 25), ("b", 25)])
+    after = make_df([("a", 25), ("b", 25)])
+    before["rolling_likes"] = np.nan
+    after["rolling_likes"] = np.nan
+    out = train_and_dump(
+        group="tradwife", before="2024-07-01 00:00:00",
+        data_before_group=before, data_after_group=after,
+        DATA_DIR=tmp_path, device="cpu", num_epochs=1,
+        min_rows=30, num_workers=0,
+    )
+    assert out is None
+    assert any("tradwife" in r.message for r in caplog.records)
+    assert not list(tmp_path.iterdir())
+
+
+def test_train_and_dump_skip_removes_stale_artifacts(tmp_path):
+    # a skipped cell must not leave old residuals behind: load_residuals
+    # would silently read them instead of reporting MISSING
+    before = make_df([("a", 14), ("b", 14)])  # 28 raw rows, 0 windows
+    after = make_df([("a", 14), ("b", 14)])
+    stale_pkl = tmp_path / "residuals" / "cat_2024-01-05 00:00:00.pkl"
+    stale_pt = tmp_path / "models" / "cat_2024-01-05 00:00:00.pt"
+    stale_pkl.parent.mkdir(parents=True)
+    stale_pt.parent.mkdir(parents=True)
+    stale_pkl.write_bytes(b"stale")
+    stale_pt.write_bytes(b"stale")
+    out = train_and_dump(
+        group="cat", before="2024-01-05 00:00:00",
+        data_before_group=before, data_after_group=after,
+        DATA_DIR=tmp_path, device="cpu", num_epochs=1,
+        min_rows=2, num_workers=0,
+    )
+    assert out is None
+    assert not stale_pkl.exists() and not stale_pt.exists()

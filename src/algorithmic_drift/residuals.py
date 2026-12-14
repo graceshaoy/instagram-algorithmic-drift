@@ -17,17 +17,22 @@ from variables import REACHBACK
 
 
 def make_loaders(data_before_group, data_after_group, reachback_length=REACHBACK,
-                 inference_batch_size=512, num_workers=12):
+                 inference_batch_size=512, num_workers=0,
+                 prepared_before=None, prepared_after=None):
     """Build (train_loader, val_loader, after_loader) for one (group, before-date) cell.
 
-    The after loader is constructed here so callers hoist it out of before-date
-    loops; it does not depend on `before`. Loader order does not affect results:
-    residuals are returned as lists and `before = train + val` is a list
-    concatenation, not a third forward pass.
+    `prepared_before`/`prepared_after` accept prebuilt TwoBranchPrepData
+    instances so callers can hoist the after-side prep out of before-date
+    loops (it does not depend on `before`); when None, both sides are built
+    from the DataFrames. Loader order does not affect results: residuals are
+    returned as lists and `before = train + val` is a list concatenation,
+    not a third forward pass. num_workers defaults to 0 because the datasets
+    are fully materialized in-process; worker processes only add overhead.
     """
-    train_loader, val_loader = df_to_traintest(data_before_group, TwoBranchPrepData)
+    train_loader, val_loader = df_to_traintest(
+        prepared_before if prepared_before is not None else data_before_group)
     after_loader = data_loader(
-        data_after_group, TwoBranchPrepData,
+        prepared_after if prepared_after is not None else data_after_group,
         reachback_length=reachback_length,
         batch_size=inference_batch_size,
         num_workers=num_workers,
@@ -48,28 +53,62 @@ def _forward_residuals(model, loader, device):
     return torch.cat(parts).cpu().tolist()
 
 
+def count_usable_samples(df: pd.DataFrame, reachback_length: int = REACHBACK) -> int:
+    """Number of (sequence, target) samples TwoBranchPrepData would train on.
+
+    Counts exactly what get_dataset() yields — reachback windows whose
+    feature tensor contains no NaN. Raw row counts can overstate this badly:
+    a group can have plenty of rows but zero usable windows when per-user
+    histories are shorter than the reachback or features are NaN, and
+    df_to_traintest / data_loader then crash on torch.cat([]). Accepts a
+    DataFrame or a prebuilt TwoBranchPrepData.
+    """
+    prep = df if isinstance(df, TwoBranchPrepData) else \
+        TwoBranchPrepData(df, reachback_length=reachback_length)
+    return len(prep)
+
+
 def train_and_dump(group: str, before: str, data_before_group: pd.DataFrame,
                    data_after_group: pd.DataFrame, DATA_DIR: Path,
                    device, num_epochs: int = 20, lr: float = 0.001, suffix: str = '',
-                   min_rows: int = 100, num_workers: int = 12):
+                   min_rows: int = 100, num_workers: int = 0,
+                   prepared_before=None, prepared_after=None):
     """Train one (group, before-date) cell end-to-end and persist its artifacts.
 
     Order matches the notebook: checkpoint saved *before* the residual pass.
     Returns (model, train_loss_history, val_loss_history), or None (with a
-    warning) when either side has fewer than `min_rows` rows — under-sized
-    groups are skipped rather than producing fake zeros.
+    warning) when either side has fewer than `min_rows` *usable* samples
+    (reachback windows without NaN features, counted via
+    count_usable_samples). Under-sized groups are skipped rather than
+    producing fake zeros; any stale .pt/.pkl artifacts for this cell are
+    removed so load_residuals cannot silently read old data.
     Pickles contain plain Python floats, so `pickle.load` works on CPU-only
     machines without the old CPU_Unpickler workaround.
+
+    `prepared_before`/`prepared_after` accept prebuilt TwoBranchPrepData
+    instances (see make_loaders) so the after-side prep can be hoisted out of
+    before-date loops; each side is otherwise built here exactly once.
     """
-    if len(data_before_group) < min_rows or len(data_after_group) < min_rows:
+    before_prep = prepared_before if prepared_before is not None else \
+        TwoBranchPrepData(data_before_group, reachback_length=REACHBACK)
+    after_prep = prepared_after if prepared_after is not None else \
+        TwoBranchPrepData(data_after_group, reachback_length=REACHBACK)
+    usable_before = count_usable_samples(before_prep)
+    usable_after = count_usable_samples(after_prep)
+    if usable_before < min_rows or usable_after < min_rows:
         logging.warning(
             f"skipping {group} at {before}: "
-            f"{len(data_before_group)} before-rows / {len(data_after_group)} after-rows "
-            f"(min {min_rows})"
+            f"{usable_before} usable before-samples / {usable_after} usable after-samples "
+            f"(min {min_rows}; raw rows {len(data_before_group)}/{len(data_after_group)})"
         )
+        # remove stale artifacts for this cell so load_residuals reports
+        # MISSING instead of silently reading residuals from an earlier run
+        (DATA_DIR / "models" / f"{group}_{before}{suffix}.pt").unlink(missing_ok=True)
+        (DATA_DIR / "residuals" / f"{group}_{before}{suffix}.pkl").unlink(missing_ok=True)
         return None
 
-    loaders = make_loaders(data_before_group, data_after_group, num_workers=num_workers)
+    loaders = make_loaders(data_before_group, data_after_group, num_workers=num_workers,
+                           prepared_before=before_prep, prepared_after=after_prep)
     os.makedirs(DATA_DIR / "models", exist_ok=True)
     os.makedirs(DATA_DIR / "residuals", exist_ok=True)
     model = TwoBranchLikesPredictor(sbert_dim=384, reachback_length=REACHBACK).to(device)

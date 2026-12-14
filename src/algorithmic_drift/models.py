@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
 from tqdm.auto import tqdm
@@ -8,94 +9,156 @@ from variables import REACHBACK
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def df_to_traintest(df, PrepData):
-  dataprepper = PrepData(df, reachback_length = REACHBACK)
-  dataset = [x for x in dataprepper.get_dataset()]
+def _as_prep(x, PrepData=None, reachback_length=REACHBACK):
+  """Return a TwoBranchPrepData: `x` itself if it already is one, otherwise
+  build one from the DataFrame. Lets loader helpers accept either input so
+  callers can hoist prep out of loops."""
+  if isinstance(x, TwoBranchPrepData):
+    return x
+  cls = PrepData if PrepData is not None else TwoBranchPrepData
+  return cls(x, reachback_length=reachback_length)
 
-  X, y = torch.cat([x[0] for x in dataset], dim=0), torch.tensor([x[1] for x in dataset])
-  X = X.reshape(len(dataset), dataprepper.reachback_length*X.shape[1])
+
+def df_to_traintest(df, PrepData=None):
+  """Train/val loaders for one group's before-window.
+
+  `df` may be a DataFrame or a prebuilt TwoBranchPrepData instance (so
+  callers can hoist prep out of loops). The 80/20 split is seeded
+  (torch.manual_seed(42)) so reruns are reproducible.
+  """
+  prep = _as_prep(df, PrepData)
+  X, y = prep.usable_tensors()  # (N, R*F) flat per sample, (N,) float32
+  n = len(y)
 
   torch.manual_seed(42)
-  train, val = torch.utils.data.random_split(list(zip(X,y)), [int(0.8*len(dataset)), len(dataset) - int(0.8*len(dataset))])
+  n_train = int(0.8 * n)
+  train_idx, val_idx = torch.utils.data.random_split(
+      range(n), [n_train, n - n_train])
 
-  # print(f"Train size: {len(train)}")
-  # print(f"Val size: {len(val)}")
-
-  trainx, trainy = np.vstack([x[0] for x in train]), np.array([x[1] for x in train])
-  valx, valy = np.vstack([x[0] for x in val]), np.array([x[1] for x in val])
-
-  # Convert numpy arrays to PyTorch datasets
-  train_dataset = torch.utils.data.TensorDataset(torch.tensor(trainx, dtype=torch.float32),
-                                                torch.tensor(trainy, dtype=torch.float32))
-  val_dataset = torch.utils.data.TensorDataset(torch.tensor(valx, dtype=torch.float32),
-                                              torch.tensor(valy, dtype=torch.float32))
-
-  # Create data loaders
   batch_size = 64
-  train_loader = torch.utils.data.DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0)
-  val_loader = torch.utils.data.DataLoader(val_dataset, batch_size=batch_size,shuffle=True, num_workers=0)
+  train_loader = torch.utils.data.DataLoader(
+      torch.utils.data.TensorDataset(X[train_idx], y[train_idx]),
+      batch_size=batch_size, shuffle=True, num_workers=0)
+  val_loader = torch.utils.data.DataLoader(
+      torch.utils.data.TensorDataset(X[val_idx], y[val_idx]),
+      batch_size=batch_size, shuffle=True, num_workers=0)
 
   return train_loader, val_loader
 
-def data_loader(df,PrepData, reachback_length=REACHBACK, batch_size=64, num_workers=12):
-  dataprepper = PrepData(df, reachback_length=reachback_length)
-  dataset = [x for x in dataprepper.get_dataset()]
+def data_loader(df, PrepData=None, reachback_length=REACHBACK, batch_size=64, num_workers=0):
+  """Inference loader for one group's after-window.
 
-  X, y = torch.cat([x[0] for x in dataset], dim=0), torch.tensor([x[1] for x in dataset])
-  X = X.reshape(len(dataset), dataprepper.reachback_length*X.shape[1])
-
-  dataset = torch.utils.data.TensorDataset(torch.as_tensor(X, dtype=torch.float32),
-                                            torch.as_tensor(y, dtype=torch.float32))
-  loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size,shuffle=True, num_workers=num_workers)
+  `df` may be a DataFrame or a prebuilt TwoBranchPrepData (hoisting). The
+  dataset is fully materialized in-process, so num_workers defaults to 0:
+  worker processes would only add spawn/IPC overhead.
+  """
+  prep = _as_prep(df, PrepData, reachback_length=reachback_length)
+  X, y = prep.usable_tensors()
+  dataset = torch.utils.data.TensorDataset(X, y)
+  loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=True, num_workers=num_workers)
   return loader
 
 class TwoBranchPrepData():
+    """Reachback-window dataset for one group's posts.
+
+    Vectorized construction: caption embeddings are stacked once into an
+    (n, 384) array and the time/history features into (n, 10); reachback
+    windows are index arithmetic over user-sorted rows — no per-user pandas
+    slicing. Usable samples (windows with no NaN in any feature) are
+    filtered in bulk via a cumulative invalid-row prefix, so len(prep) and
+    count_usable_samples are O(n) with no tensor materialization.
+
+    Semantics match the original per-user loop implementation exactly: one
+    sample per user position with a full reachback history, target
+    log(likes + 1) of the same user's next row, ordered by user
+    first-appearance then post order, windows touching a NaN row skipped.
+    """
+
+    TIME_COLS = ["hour_sin", "hour_cos", "day_sin", "day_cos", "month_sin", "month_cos"]
+    HIST_COLS = ["rolling_likes", "timedelta", "deriv1", "deriv2"]
+
     def __init__(self, df, reachback_length=REACHBACK):
         self.df = df
         self.reachback_length = reachback_length
-        self.users = df['username'].unique()
+        R = reachback_length
+        self.users = df["username"].unique()
 
-        # Precompute reachback: one (sequence, target) per user position,
-        # windows taken over each user's own row order.
-        self.reachback = []
-        for _, user_df in df.groupby('username', sort=False):
-            for i in range(len(user_df) - self.reachback_length):
-                seq = user_df.iloc[i:i + self.reachback_length]
-                target = np.log(user_df.iloc[i + self.reachback_length]['likes'] + 1)
-                self.reachback.append((seq, float(target)))
+        # Sort rows by user, preserving first-appearance user order and
+        # within-user row order (matches groupby('username', sort=False)).
+        codes, _ = pd.factorize(df["username"], sort=False)
+        order = np.argsort(codes, kind="stable")
+        df_s = df.iloc[order].reset_index(drop=True)
+        codes_s = codes[order]
+
+        # One contiguous block of rows per user. A window starting at s
+        # covers rows s..s+R-1 and targets row s+R, with s <= e-R-1 inside
+        # block [s, e) — so windows never cross user boundaries and the
+        # target is always the same user's next post.
+        bounds = np.flatnonzero(np.r_[True, codes_s[1:] != codes_s[:-1]])
+        ends = np.r_[bounds[1:], len(codes_s)]
+        counts = np.maximum(ends - bounds - R, 0)
+        total = int(counts.sum())
+
+        # Ragged arange: global window index -> first row of each window.
+        cum = np.cumsum(counts)
+        pos = np.arange(total) - np.repeat(cum - counts, counts)
+        w_start = np.repeat(bounds, counts) + pos
+        w_target = w_start + R
+
+        # Stack features once (float32), then filter windows in bulk.
+        # (np.stack fails on an empty column; an empty df yields zero
+        # samples either way, so a width-0 placeholder is fine.)
+        emb_rows = df_s["caption_embedding"].to_numpy()
+        self._emb = np.stack(emb_rows).astype(np.float32) if len(emb_rows) \
+            else np.empty((0, 0), dtype=np.float32)
+        self._feats = np.concatenate([
+            df_s[self.TIME_COLS].to_numpy(dtype=np.float32),
+            df_s[self.HIST_COLS].to_numpy(dtype=np.float32),
+        ], axis=1)
+        likes = df_s["likes"].to_numpy(dtype=np.float64)
+
+        row_bad = np.isnan(self._emb).any(axis=1) | np.isnan(self._feats).any(axis=1)
+        csum = np.r_[0, np.cumsum(row_bad)]  # csum[k]: bad rows before k
+        usable = (csum[w_target] - csum[w_start]) == 0
+        self._starts = w_start[usable]
+        self._targets = w_target[usable]
+        # float64 targets: get_dataset/__getitem__ expose the exact values
+        # the original loop produced; float32 happens at tensor build time.
+        self._y = np.log(likes[self._targets] + 1.0)
+
+    def __len__(self):
+        """Number of usable (non-NaN) samples get_dataset() would yield."""
+        return len(self._starts)
 
     def __getitem__(self, idx):
-        reachback, target = self.reachback[idx]
-
-        # Text embeddings (reachback_length x 384)
-        text_features = torch.tensor(
-            np.stack(reachback['caption_embedding'].values),
-            dtype=torch.float32
-        )
-
-        # Time features (reachback_length x 6)
-        time_features = torch.tensor(
-            reachback[['hour_sin', 'hour_cos', 'day_sin', 'day_cos', 'month_sin', 'month_cos']].values,
-            dtype=torch.float32
-        )
-
-        # Historical features (reachback_length x 4)
-        historical_features = torch.tensor(
-            reachback[['rolling_likes', 'timedelta','deriv1','deriv2']].values,
-            dtype=torch.float32
-        )
-
-        X = torch.cat([text_features, time_features, historical_features], dim=1)
-        return X, target
+        """(X, target) for the idx-th usable sample; X is (R, F) float32
+        laid out [embedding | time | history] per timestep."""
+        R = self.reachback_length
+        s = self._starts[idx]
+        X = torch.from_numpy(np.concatenate(
+            [self._emb[s:s + R], self._feats[s:s + R]], axis=1))
+        return X, float(self._y[idx])
 
     def get_dataset(self):
-        for idx in range(len(self.reachback)):
-            value = self.__getitem__(idx)
-            # check if there is any nan
-            if value[0].isnan().any():
-                continue
-            else:
-                yield value
+        for idx in range(len(self)):
+            yield self[idx]
+
+    def usable_tensors(self):
+        """(X, y) over every usable sample at once: X (N, R*F) with each
+        sample's (R, F) window flattened row-major (what the model's
+        forward expects), y (N,) float32. One strided gather into a
+        preallocated buffer — no per-sample Python loop, no torch.cat."""
+        R = self.reachback_length
+        n = len(self._starts)
+        F = self._emb.shape[1] + self._feats.shape[1]
+        if n == 0:
+            return torch.empty(0, R * F), torch.empty(0)
+        rows = self._starts[:, None] + np.arange(R)[None, :]  # (N, R)
+        X = np.empty((n, R, F), dtype=np.float32)
+        X[:, :, :self._emb.shape[1]] = self._emb[rows]
+        X[:, :, self._emb.shape[1]:] = self._feats[rows]
+        return (torch.from_numpy(X.reshape(n, R * F)),
+                torch.from_numpy(self._y.astype(np.float32)))
 
 class TwoBranchLikesPredictor(nn.Module):
     def __init__(self, sbert_dim=384, time_dim=6, historical_dim=4,
@@ -188,7 +251,9 @@ def train_model(model, train_loader, val_loader, lr=0.001, num_epochs= 10, verbo
           optimizer.zero_grad()
 
           outputs = model(inputs)
-          loss = criterion(outputs.squeeze(), targets)
+          # view(-1), not squeeze(): squeeze() collapses a (1, 1) batch to a
+          # scalar and MSELoss then warns about mismatched target size
+          loss = criterion(outputs.view(-1), targets)
           loss.backward()
           optimizer.step()
 
@@ -205,7 +270,7 @@ def train_model(model, train_loader, val_loader, lr=0.001, num_epochs= 10, verbo
               inputs = inputs.to(DEVICE)
               targets = targets.to(DEVICE).float()
               outputs = model(inputs)
-              loss = criterion(outputs.squeeze(), targets)
+              loss = criterion(outputs.view(-1), targets)
               val_loss += loss.item() * inputs.size(0)
 
       val_loss = val_loss / len(val_loader.dataset)
