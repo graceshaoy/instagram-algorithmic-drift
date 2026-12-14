@@ -1,10 +1,12 @@
 import matplotlib
 matplotlib.use("Agg")  # before importing visualizations (imports pyplot)
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy.stats import ttest_ind
 
+from variables import group_order, group_titles
 from visualizations import ttest_table_control, ttest_table_by_before
 
 
@@ -155,3 +157,67 @@ def test_ttest_table_by_before_empty_after_window_nan():
     assert np.isnan(row_ll['pval'])
     row_res = out[out['residual']].iloc[0]
     assert not np.isnan(row_res['tstat'])  # residual row still computed
+
+
+# --- figure builders ---
+
+def _control_table():
+    rows = []
+    for g in group_order:
+        rows.append({'group': g, 'tstat': 5.0, 'pval': 0.001, 'residual': True})
+        rows.append({'group': g, 'tstat': 1.0, 'pval': 0.3, 'residual': False})
+    df = pd.DataFrame(rows)
+    df['signif'] = (df['pval'] * 14) < 0.05
+    return df
+
+
+def test_plot_control_figure_renders():
+    from visualizations import plot_control_figure
+    residuals = {g: make_cell([1, 2], [3, 4]) for g in group_order}
+    fig = plot_control_figure(_control_table(), residuals)
+    assert fig is not None
+    # 1 bar panel + 15 histogram panels - 1 delaxes'd = 15 axes
+    assert len(fig.axes) == 15
+    plt.close(fig)
+
+
+def test_plot_barchart_renders():
+    from visualizations import plot_barchart
+    befores = ['2023-10-01', '2023-11-01', '2023-12-01', '2024-01-01']
+    rows = []
+    for g in group_order:
+        for b in befores:
+            rows.append({'group': g, 'before': b, 'tstat': 5.0, 'pval': 0.001, 'residual': True})
+            rows.append({'group': g, 'before': b, 'tstat': 1.0, 'pval': 0.3, 'residual': False})
+    df = pd.DataFrame(rows)
+    df['signif'] = (df['pval'] * 14) < 0.05
+    fig = plot_barchart(df)
+    assert fig is not None
+    assert len(fig.axes) == 1
+    plt.close(fig)
+
+
+def test_plot_barchart_partial_groups():
+    from visualizations import plot_barchart
+    befores = ['2023-10-08', '2023-10-15', '2023-10-22']
+    groups = ['palestine', 'zionist']  # group_order order
+    rows = []
+    for g in groups:
+        for b in befores:
+            rows.append({'group': g, 'before': b, 'tstat': 5.0, 'pval': 0.001, 'residual': True})
+            rows.append({'group': g, 'before': b, 'tstat': 1.0, 'pval': 0.3, 'residual': False})
+    df = pd.DataFrame(rows)
+    df['signif'] = (df['pval'] * 2) < 0.05
+    fig = plot_barchart(df)
+    labels = [t.get_text() for t in fig.axes[0].get_xticklabels()]
+    assert labels == [group_titles[g] for g in groups]
+    plt.close(fig)
+
+
+def test_plot_control_figure_missing_group_panel():
+    from visualizations import plot_control_figure
+    # 12 of 14 groups present -> no crash; missing panels show 'not enough data'
+    residuals = {g: make_cell([1, 2], [3, 4]) for g in group_order[:12]}
+    fig = plot_control_figure(_control_table(), residuals)
+    assert len(fig.axes) == 15
+    plt.close(fig)
