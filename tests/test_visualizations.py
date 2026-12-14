@@ -214,6 +214,29 @@ def test_plot_barchart_partial_groups():
     plt.close(fig)
 
 
+def test_plot_barchart_weekly_befores_have_distinct_legend_labels():
+    # split1a: three weekly befores in one month -> a '%b %Y' legend would
+    # show the same label three times; bar labels must distinguish befores.
+    from visualizations import plot_barchart
+    befores = ['2023-10-08', '2023-10-15', '2023-10-22']
+    rows = []
+    for g in ['palestine', 'zionist']:
+        for b in befores:
+            rows.append({'group': g, 'before': b, 'tstat': 5.0, 'pval': 0.001,
+                         'residual': True})
+    df = pd.DataFrame(rows)
+    df['signif'] = (df['pval'] * 2) < 0.05
+    fig = plot_barchart(df)
+    bar_labels = []
+    for artist in fig.axes[0].get_children():
+        if isinstance(artist, matplotlib.legend.Legend):
+            bar_labels += [t.get_text() for t in artist.get_texts()]
+    bar_labels = [t for t in bar_labels if t not in ('Significant', 'Insignificant')]
+    assert len(bar_labels) == 3
+    assert len(set(bar_labels)) == 3
+    plt.close(fig)
+
+
 def test_plot_control_figure_missing_group_panel():
     from visualizations import plot_control_figure
     # 12 of 14 groups present -> no crash; missing panels show 'not enough data'

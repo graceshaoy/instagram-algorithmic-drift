@@ -186,6 +186,14 @@ def plot_barchart(df_ttest):
     width = 0.8 / len(befores)
     colors = sns.color_palette('mako', len(befores) + 1)[1:]
 
+    # '%b %Y' labels stay faithful to the old monthly-split figures; weekly
+    # befores within one month would collide, so fall back to shorter/longer
+    # formats until the labels are distinct.
+    for fmt in ('%b %Y', '%d %b', '%Y-%m-%d'):
+        labels = [pd.Timestamp(b).strftime(fmt) for b in befores]
+        if len(set(labels)) == len(befores):
+            break
+
     fig, ax = plt.subplots(layout='constrained', figsize=(8, 4))
     for multiplier, (color, before) in enumerate(zip(colors, befores)):
         offset = width * multiplier
@@ -202,12 +210,11 @@ def plot_barchart(df_ttest):
 
         # residual bars: solid base, white-hatch overlay, significant overlay
         res_x = df_res['group'].map(gpos).values + offset
-        label = pd.Timestamp(before).strftime('%b %Y')
         ax.bar(res_x, df_res['tstat'].values, width, color=color, alpha=0.75, zorder=3)
         ax.bar(res_x, df_res['tstat'].values, width, edgecolor='white', color='white',
                hatch='////', alpha=0.5, hatch_linewidth=0.8, zorder=3, linewidth=0)
         res_signif = np.where(df_res['signif'].values, df_res['tstat'].values, 0.0)
-        ax.bar(res_x, res_signif, width, color=color, zorder=3, label=label)
+        ax.bar(res_x, res_signif, width, color=color, zorder=3, label=labels[multiplier])
 
     ax.fill_betweenx([-100, 0], -100, 100, color='red', alpha=0.15, zorder=1)
     ax.fill_betweenx([0, 100], -100, 100, color='green', alpha=0.15, zorder=1)
